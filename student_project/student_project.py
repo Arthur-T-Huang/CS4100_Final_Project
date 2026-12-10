@@ -154,6 +154,9 @@ def train_gb_pipeline(X_train=None, y_train=None):
     try:
         from sklearn.pipeline import Pipeline
         from sklearn.ensemble import GradientBoostingClassifier
+        from sklearn.compose import ColumnTransformer, make_column_selector
+        from sklearn.impute import SimpleImputer
+        from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
     except Exception:
         raise NotImplementedError("sklearn not available in the environment; install dependencies.")
     
@@ -198,6 +201,85 @@ def train_gb_pipeline(X_train=None, y_train=None):
 # -------------------------
 # Section C: Random Forest (From Scratch) skeleton
 # -------------------------
+def _gini(counts):
+    """Gini impurity from a vector of class counts."""
+    total = counts.sum()
+    if total == 0:
+        return 0.0
+    p = counts / total
+    return 1.0 - np.sum(p * p)
+
+#helpers
+def _n_features_per_split(self, d):
+    if self.max_features is None:
+            return d
+    if self.max_features == "sqrt":
+        return max(1, int(np.sqrt(d)))
+    return max(1, min(int(self.max_features), d))
+
+def _make_leaf(self, y_enc):
+    counts = np.bincount(y_enc, minlength=len(self.classes_)) * self._weights
+    return {
+        "leaf": True,
+        "label": self.classes_[int(np.argmax(counts))],
+        "proba": counts / counts.sum(),
+    }
+
+def _best_split(self, X, y_enc):
+        """Search a random subset of features for the threshold with the largest Gini gain."""
+        n, d = X.shape
+        w = self._weights
+        parent = np.bincount(y_enc, minlength=len(self.classes_)) * w
+        parent_gini = _gini(parent)
+
+        best_feature, best_threshold, best_gain = None, None, 0.0
+        features = self._rng.choice(d, size=self._n_features_per_split(d), replace=False)
+
+        for j in features:
+            order = np.argsort(X[:, j], kind="mergesort")
+            xs, ys = X[order, j], y_enc[order]
+            left, right = np.zeros_like(parent), parent.copy()
+
+            # Sweep thresholds left to right, updating class counts incrementally
+            for i in range(n - 1):
+                left[ys[i]] += w[ys[i]]
+                right[ys[i]] -= w[ys[i]]
+                if xs[i] == xs[i + 1]:
+                    continue # not able to split if values are the same
+                wl, wr = left.sum(), right.sum()
+                gain = parent_gini - (wl * _gini(left) + wr * _gini(right)) / (wl + wr)
+                if gain > best_gain + 1e-12:
+                    best_feature, best_threshold, best_gain = j, (xs[i] + xs[i + 1]) / 2.0, gain
+
+        return best_feature, best_threshold, best_gain
+
+def _build(self, X, y_enc, depth):
+        if (
+            (self.max_depth is not None and depth >= self.max_depth)
+            or len(y_enc) < self.min_samples_split
+            or np.all(y_enc == y_enc[0])
+        ):
+            return self._make_leaf(y_enc)
+
+        feature, threshold, gain = self._best_split(X, y_enc)
+        if feature is None or gain <= 0:
+            return self._make_leaf(y_enc)
+
+        mask = X[:, feature] <= threshold
+        return {
+            "leaf": False,
+            "feature": int(feature),
+            "threshold": float(threshold),
+            "left": self._build(X[mask], y_enc[mask], depth + 1),   
+            "right": self._build(X[~mask], y_enc[~mask], depth + 1),
+        }
+
+def _traverse(self, x):
+        node = self.tree
+        while not node["leaf"]:
+            node = node["left"] if x[node["feature"]] <= node["threshold"] else node["right"]
+        return node
+
 class DecisionTree:
     def __init__(self, max_depth=None):
         """
@@ -206,15 +288,44 @@ class DecisionTree:
         """
         self.max_depth = max_depth
         self.tree = None
+        self.max_features = None
+        self.class_weight = None
+        self.min_samples_split = 2
+        self.random_state = None
 
     def fit(self, X, y):
         """Student: implement recursive split building and store in self.tree"""
-        raise NotImplementedError("DecisionTree.fit not implemented (student task)")
+        """Build the tree recursively and store it in self.tree."""
+        X = np.asarray(X, dtype=float)
+        y = np.asarray(y)
+        if X.ndim != 2 or len(X) != len(y) or len(y) == 0:
+            raise ValueError("X must be a non-empty 2D array with one row per label in y")
+
+        self.classes_, y_enc = np.unique(y, return_inverse=True)
+        k = len(self.classes_)
+        if self.class_weight == "balanced":
+            counts = np.bincount(y_enc, minlength=k).astype(float)
+            self._weights = len(y_enc) / (k * np.maximum(counts, 1.0))
+        else:
+            self._weights = np.ones(k)
+        self._rng = np.random.default_rng(self.random_state)
+
+        self.tree = self._build(X, y_enc, depth=0)
+        return self
 
     def predict(self, X):
         """Student: implement prediction traversal using self.tree"""
-        raise NotImplementedError("DecisionTree.predict not implemented (student task)")
+        """Traverse self.tree for each row; returns one label per row."""
+        if self.tree is None:
+            raise RuntimeError("DecisionTree.predict called before fit")
+        X = np.asarray(X, dtype=float)
+        return np.array([self._traverse(x)["label"] for x in X])
 
+    def predict_proba(self, X):
+        if self.tree is None:
+            raise RuntimeError("DecisionTree.predict_proba called before fit")
+        X = np.asarray(X, dtype=float)
+        return np.vstack([self._traverse(x)["proba"] for x in X])
 
 class RandomForest:
     def __init__(self, n_estimators=10, max_depth=None, sample_size=None, random_state=42):
@@ -229,11 +340,44 @@ class RandomForest:
         self.sample_size = sample_size
         self.random_state = random_state
         self.trees = []
+        self.bootstrap_indices = []
+        self.max_features = "sqrt"
+        self.class_weight = "balanced"
 
     def fit(self, X, y):
         """Student: implement bagging + DecisionTree training"""
-        raise NotImplementedError("RandomForest.fit not implemented (student task)")
+        X = np.asarray(X, dtype=float)
+        y = np.asarray(y)
+        n = len(X)
+        if n == 0:
+            raise ValueError("Cannot fit RandomForest on empty data")
+        m = n if self.sample_size is None else max(1, int(self.sample_size))
+
+        rng = np.random.default_rng(self.random_state)
+        self.classes_ = np.unique(y)
+        self.trees, self.bootstrap_indices = [], []
+
+        for _ in range(self.n_estimators):
+            idx = rng.integers(0, n, size=m)
+            tree = DecisionTree(max_depth=self.max_depth)
+            tree.max_features = self.max_features
+            tree.class_weight = self.class_weight
+            tree.random_state = int(rng.integers(0, 2**31 - 1))
+            tree.fit(X[idx], y[idx])
+            self.trees.append(tree)
+            self.bootstrap_indices.append(idx)
+        return self
 
     def predict(self, X):
         """Student: implement majority-vote across self.trees"""
-        raise NotImplementedError("RandomForest.predict not implemented (student task)")
+        if not self.trees:
+            raise RuntimeError("RandomForest.predict called before fit")
+        X = np.asarray(X, dtype=float)
+        all_preds = np.vstack([tree.predict(X) for tree in self.trees])
+
+        predictions = []
+        for votes in all_preds.T:
+            counts = Counter(votes.tolist())
+            top = max(counts.values())
+            predictions.append(max(label for label, c in counts.items() if c == top))
+        return np.array(predictions)
