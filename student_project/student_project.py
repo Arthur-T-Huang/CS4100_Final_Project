@@ -16,6 +16,8 @@ import pandas as pd
 import numpy as np
 from collections import Counter
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 # -------------------------
 # Section A: Data Loading
 # -------------------------
@@ -38,10 +40,29 @@ def load_data(path=None):
     """
     # Helpful explicit error rather than returning None
     # Students should implement the loading logic described above.
-    raise NotImplementedError(
-        "load_data() is not implemented. Please load 'student-mat-mini.csv' (repo root) "
-        "or 'datasets/student-mat-mini.csv' and return a pandas DataFrame. "
-        "See scripts/generate_mini_dataset.py for generating the mini CSV."
+    if path is not None:
+        candidates = [path]
+    else:
+        candidates = [
+            "student-mat-mini.csv",
+            os.path.join("datasets", "student-mat-mini.csv"),
+            os.path.join("datasets", "student-mat.csv"),
+            "student-mat.csv",
+        ]
+
+    for rel in candidates:
+        for base in (Path.cwd(), REPO_ROOT):
+            p = Path(rel) if Path(rel).is_absolute() else base / rel
+            if p.exists():
+                df = pd.read_csv(p, sep=";")
+                if df.shape[1] == 1:  # wrong separator -> one big column
+                    df = pd.read_csv(p, sep=",")
+                df.columns = [str(c).strip().strip('"') for c in df.columns]
+                return df
+
+    raise FileNotFoundError(
+        f"Could not find the dataset. Looked for: {candidates} "
+        f"(relative to {Path.cwd()} and {REPO_ROOT})."
     )
 
 
@@ -55,8 +76,11 @@ def summary_stats():
 
     TODO: implement using load_data().
     """
-    raise NotImplementedError("summary_stats() not implemented. Compute mean_G3 and median_absences.")
-
+    df = load_data()
+    return {
+        "mean_G3": float(df["G3"].mean()),
+        "median_absences": float(df["absences"].median()),
+    }
 
 def compute_correlations():
     """
@@ -64,7 +88,8 @@ def compute_correlations():
 
     TODO: implement using load_data().
     """
-    raise NotImplementedError("compute_correlations() not implemented. Return df.corr(numeric_only=True).")
+    df = load_data()
+    return df.corr(numeric_only=True)
 
 
 def preprocess_data(df):
@@ -81,7 +106,36 @@ def preprocess_data(df):
 
     NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
     """
-    raise NotImplementedError("preprocess_data(df) not implemented. See docstring for expected contract.")
+    df = df.copy()
+
+    y = (df["G3"] < 10).astype(int)
+
+    # Drop leakage columns
+    leak_cols = [c for c in ["G1", "G2", "G3", "at_risk"] if c in df.columns]
+    X = df.drop(columns=leak_cols)
+
+    #Attribute missing values: median for numeric, mode for categorical
+    num_cols = X.select_dtypes(include=np.number).columns.tolist()
+    cat_cols = [c for c in X.columns if c not in num_cols]
+    for c in num_cols:
+        if X[c].isna().any():
+            X[c] = X[c].fillna(X[c].median())
+    for c in cat_cols:
+        if X[c].isna().any():
+            mode = X[c].mode(dropna=True)
+            X[c] = X[c].fillna(mode.iloc[0] if len(mode) else "missing")
+
+    # One-hot encode categoricals
+    X = pd.get_dummies(X, columns=cat_cols, dtype=float)
+
+    #Min-max scale every feature to [0, 1]
+    X = X.astype(float)
+    col_min, col_max = X.min(), X.max()
+    col_range = (col_max - col_min).replace(0, 1.0)
+    X = ((X - col_min) / col_range).clip(0.0, 1.0).fillna(0.0)
+
+    X["at_risk"] = y.values
+    return X
 
 
 # -------------------------
@@ -102,14 +156,43 @@ def train_gb_pipeline(X_train=None, y_train=None):
         from sklearn.ensemble import GradientBoostingClassifier
     except Exception:
         raise NotImplementedError("sklearn not available in the environment; install dependencies.")
+    
 
-    # Intentionally bare-bones pipeline (not fitted) so students must build preprocessor + fit
-    model = Pipeline([("classifier", GradientBoostingClassifier())])
-    # The correct implementation should construct and include a named "preprocessor"
-    # and call model.fit(X_train, y_train) before returning.
-    raise NotImplementedError(
-        "train_gb_pipeline() not implemented. Build a pipeline with a 'preprocessor' step and fit it."
+    if X_train is None or y_train is None:
+        processed = preprocess_data(load_data())
+        X_train = processed.drop(columns=["at_risk"])
+        y_train = processed["at_risk"]
+
+    if not isinstance(X_train, pd.DataFrame):
+        X_train = pd.DataFrame(X_train)
+    # Guard against leakage columns being passed in
+    X_train = X_train.drop(columns=[c for c in ["G1", "G2", "G3", "at_risk"] if c in X_train.columns])
+    y_train = np.asarray(y_train).astype(int)
+
+    # Columns are selected by dtype (not by name) so this works on raw data,
+    # preprocessed data, and DataFrames built from numpy arrays (integer column names).
+    preprocessor = ColumnTransformer(
+        [
+            ("num", Pipeline([
+                ("impute", SimpleImputer(strategy="median")),
+                ("scale", MinMaxScaler()),
+            ]), make_column_selector(dtype_include=np.number)),
+            ("cat", Pipeline([
+                ("impute", SimpleImputer(strategy="most_frequent")),
+                ("onehot", OneHotEncoder(handle_unknown="ignore")),
+            ]), make_column_selector(dtype_exclude=np.number)),
+        ],
+        remainder="drop",
     )
+
+    model = Pipeline([
+        ("preprocessor", preprocessor),
+        ("classifier", GradientBoostingClassifier(
+            n_estimators=100, learning_rate=0.1, max_depth=3, subsample=0.8, random_state=42,
+        )),
+    ])
+    model.fit(X_train, y_train)
+    return model
 
 
 # -------------------------
