@@ -209,76 +209,6 @@ def _gini(counts):
     p = counts / total
     return 1.0 - np.sum(p * p)
 
-#helpers
-def _n_features_per_split(self, d):
-    if self.max_features is None:
-            return d
-    if self.max_features == "sqrt":
-        return max(1, int(np.sqrt(d)))
-    return max(1, min(int(self.max_features), d))
-
-def _make_leaf(self, y_enc):
-    counts = np.bincount(y_enc, minlength=len(self.classes_)) * self._weights
-    return {
-        "leaf": True,
-        "label": self.classes_[int(np.argmax(counts))],
-        "proba": counts / counts.sum(),
-    }
-
-def _best_split(self, X, y_enc):
-        """Search a random subset of features for the threshold with the largest Gini gain."""
-        n, d = X.shape
-        w = self._weights
-        parent = np.bincount(y_enc, minlength=len(self.classes_)) * w
-        parent_gini = _gini(parent)
-
-        best_feature, best_threshold, best_gain = None, None, 0.0
-        features = self._rng.choice(d, size=self._n_features_per_split(d), replace=False)
-
-        for j in features:
-            order = np.argsort(X[:, j], kind="mergesort")
-            xs, ys = X[order, j], y_enc[order]
-            left, right = np.zeros_like(parent), parent.copy()
-
-            # Sweep thresholds left to right, updating class counts incrementally
-            for i in range(n - 1):
-                left[ys[i]] += w[ys[i]]
-                right[ys[i]] -= w[ys[i]]
-                if xs[i] == xs[i + 1]:
-                    continue # not able to split if values are the same
-                wl, wr = left.sum(), right.sum()
-                gain = parent_gini - (wl * _gini(left) + wr * _gini(right)) / (wl + wr)
-                if gain > best_gain + 1e-12:
-                    best_feature, best_threshold, best_gain = j, (xs[i] + xs[i + 1]) / 2.0, gain
-
-        return best_feature, best_threshold, best_gain
-
-def _build(self, X, y_enc, depth):
-        if (
-            (self.max_depth is not None and depth >= self.max_depth)
-            or len(y_enc) < self.min_samples_split
-            or np.all(y_enc == y_enc[0])
-        ):
-            return self._make_leaf(y_enc)
-
-        feature, threshold, gain = self._best_split(X, y_enc)
-        if feature is None or gain <= 0:
-            return self._make_leaf(y_enc)
-
-        mask = X[:, feature] <= threshold
-        return {
-            "leaf": False,
-            "feature": int(feature),
-            "threshold": float(threshold),
-            "left": self._build(X[mask], y_enc[mask], depth + 1),   
-            "right": self._build(X[~mask], y_enc[~mask], depth + 1),
-        }
-
-def _traverse(self, x):
-        node = self.tree
-        while not node["leaf"]:
-            node = node["left"] if x[node["feature"]] <= node["threshold"] else node["right"]
-        return node
 
 class DecisionTree:
     def __init__(self, max_depth=None):
@@ -292,6 +222,77 @@ class DecisionTree:
         self.class_weight = None
         self.min_samples_split = 2
         self.random_state = None
+
+        #helpers
+    def _n_features_per_split(self, d):
+        if self.max_features is None:
+                return d
+        if self.max_features == "sqrt":
+            return max(1, int(np.sqrt(d)))
+        return max(1, min(int(self.max_features), d))
+
+    def _make_leaf(self, y_enc):
+        counts = np.bincount(y_enc, minlength=len(self.classes_)) * self._weights
+        return {
+            "leaf": True,
+            "label": self.classes_[int(np.argmax(counts))],
+            "proba": counts / counts.sum(),
+        }
+
+    def _best_split(self, X, y_enc):
+            """Search a random subset of features for the threshold with the largest Gini gain."""
+            n, d = X.shape
+            w = self._weights
+            parent = np.bincount(y_enc, minlength=len(self.classes_)) * w
+            parent_gini = _gini(parent)
+
+            best_feature, best_threshold, best_gain = None, None, 0.0
+            features = self._rng.choice(d, size=self._n_features_per_split(d), replace=False)
+
+            for j in features:
+                order = np.argsort(X[:, j], kind="mergesort")
+                xs, ys = X[order, j], y_enc[order]
+                left, right = np.zeros_like(parent), parent.copy()
+
+                # Sweep thresholds left to right, updating class counts incrementally
+                for i in range(n - 1):
+                    left[ys[i]] += w[ys[i]]
+                    right[ys[i]] -= w[ys[i]]
+                    if xs[i] == xs[i + 1]:
+                        continue # not able to split if values are the same
+                    wl, wr = left.sum(), right.sum()
+                    gain = parent_gini - (wl * _gini(left) + wr * _gini(right)) / (wl + wr)
+                    if gain > best_gain + 1e-12:
+                        best_feature, best_threshold, best_gain = j, (xs[i] + xs[i + 1]) / 2.0, gain
+
+            return best_feature, best_threshold, best_gain
+
+    def _build(self, X, y_enc, depth):
+            if (
+                (self.max_depth is not None and depth >= self.max_depth)
+                or len(y_enc) < self.min_samples_split
+                or np.all(y_enc == y_enc[0])
+            ):
+                return self._make_leaf(y_enc)
+
+            feature, threshold, gain = self._best_split(X, y_enc)
+            if feature is None or gain <= 0:
+                return self._make_leaf(y_enc)
+
+            mask = X[:, feature] <= threshold
+            return {
+                "leaf": False,
+                "feature": int(feature),
+                "threshold": float(threshold),
+                "left": self._build(X[mask], y_enc[mask], depth + 1),   
+                "right": self._build(X[~mask], y_enc[~mask], depth + 1),
+            }
+
+    def _traverse(self, x):
+            node = self.tree
+            while not node["leaf"]:
+                node = node["left"] if x[node["feature"]] <= node["threshold"] else node["right"]
+            return node
 
     def fit(self, X, y):
         """Student: implement recursive split building and store in self.tree"""
