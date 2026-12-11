@@ -382,3 +382,14 @@ class RandomForest:
             top = max(counts.values())
             predictions.append(max(label for label, c in counts.items() if c == top))
         return np.array(predictions)
+
+    def predict_proba(self, X):
+        """Average the tree's leaf class distributions, one column per class"""
+        if not self.trees:
+            raise RuntimeError("predict_proba called before fit")
+        X = np.asarray(X, dtype=float)
+        proba = np.zeros((len(X), len(self.classes_)))
+        for tree in self.trees:
+            cols = np.searchsorted(self.classes_, tree.classes_)
+            proba[:, cols] += tree.predict_proba(X)
+        return proba / len(self.trees)
