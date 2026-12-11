@@ -23,7 +23,8 @@ import pandas as pd
 from phase2.config import BEST_PARAMS_FILE, CV_REPEATS, CV_SEED, CV_SPLITS, MODEL_SEED
 from phase2.evaluation import (REPO_ROOT, RESULTS_DIR, compare, cross_validate,
                                load_dataset, make_folds, save_results, summarize)
-from phase2.models import GBPipelineModel, ScratchForest
+from phase2.models import GBPipelineModel
+from student_project.student_project import RandomForest
 
 FIGURES_DIR = REPO_ROOT / "figures"
 
