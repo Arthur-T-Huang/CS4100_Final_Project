@@ -50,7 +50,7 @@ def main():
     #Grid search over the forest
     print("\nForest grid search:")
     grid = {
-        rf_name(n, d): (lambda n=n, d=d: ScratchForest(n_estimators=n, max_depth=d,
+        rf_name(n, d): (lambda n=n, d=d: RandomForest(n_estimators=n, max_depth=d,
                                                        random_state=MODEL_SEED))
         for n, d in product(n_grid, d_grid)
     }
@@ -66,9 +66,9 @@ def main():
     #Tuned forest vs Phase 1 defaults vs gradient boosting
     print("\nBaseline models:")
     models = {
-        "rf_phase1_default": lambda: ScratchForest(n_estimators=10, max_depth=None,
+        "rf_phase1_default": lambda: RandomForest(n_estimators=10, max_depth=None,
                                                    random_state=MODEL_SEED),
-        "rf_tuned": lambda: ScratchForest(**best, random_state=MODEL_SEED),
+        "rf_tuned": lambda: RandomForest(**best, random_state=MODEL_SEED),
         "gradient_boosting": GBPipelineModel,
     }
     res = cross_validate(models, X, y, folds=folds)
