@@ -99,7 +99,7 @@ def main():
         ax.set_xlabel("max_depth")
         ax.grid(alpha=0.3)
     axes[0].legend()
-    fig.suptitle("From-scratch random forest: repeated 5-fold CV on full dataset")
+    fig.suptitle("random forest: repeated 5-fold CV on full dataset")
     fig.tight_layout()
     fig.savefig(FIGURES_DIR / "baseline_rf_grid.png", dpi=150)
 
